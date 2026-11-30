@@ -1,5 +1,6 @@
 dotfiles_repo: git@github.com:thelangleys/workspace-dotfiles.git
 github_apps:
+  thelangleys:
     harnesses:
       antigravity: langley-gemini[bot]
       claude: langley-claude[bot]
