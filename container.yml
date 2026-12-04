@@ -120,43 +120,43 @@
               - python3
               - -c
               - |
-                import shlex, sys
-                path = sys.argv[1]
-                try:
-                    lines = open(path).read().splitlines()
-                except OSError:
-                    raise SystemExit(0)
-                host = None
-                port = "8080"
-                for raw in lines:
-                    line = raw.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    try:
-                        tokens = shlex.split(line)
-                    except ValueError:
-                        continue
-                    if not any(t == "dagu" or t.endswith("/dagu") for t in tokens):
-                        continue
-                    i = 0
-                    while i < len(tokens):
-                        tok = tokens[i]
-                        if tok in ("--host", "-s") and i + 1 < len(tokens):
-                            host = tokens[i + 1].strip("[]")
-                            i += 2
-                            continue
-                        if tok.startswith("--host=") or tok.startswith("-s="):
-                            host = tok.split("=", 1)[1].strip("[]")
-                        elif tok in ("--port", "-p") and i + 1 < len(tokens) and tokens[i + 1].isdigit():
-                            port = tokens[i + 1]
-                            i += 2
-                            continue
-                        elif (tok.startswith("--port=") or tok.startswith("-p=")) and tok.split("=", 1)[1].isdigit():
-                            port = tok.split("=", 1)[1]
-                        i += 1
-                if host in ("127.0.0.1", "localhost", "::1"):
-                    fmt_host = "[::1]" if host == "::1" else host
-                    print(f"http://{fmt_host}:{port}")
+                  import shlex, sys
+                  path = sys.argv[1]
+                  try:
+                      lines = open(path).read().splitlines()
+                  except OSError:
+                      raise SystemExit(0)
+                  host = None
+                  port = "8080"
+                  for raw in lines:
+                      line = raw.strip()
+                      if not line or line.startswith("#"):
+                          continue
+                      try:
+                          tokens = shlex.split(line)
+                      except ValueError:
+                          continue
+                      if not any(t == "dagu" or t.endswith("/dagu") for t in tokens):
+                          continue
+                      i = 0
+                      while i < len(tokens):
+                          tok = tokens[i]
+                          if tok in ("--host", "-s") and i + 1 < len(tokens):
+                              host = tokens[i + 1].strip("[]")
+                              i += 2
+                              continue
+                          if tok.startswith("--host=") or tok.startswith("-s="):
+                              host = tok.split("=", 1)[1].strip("[]")
+                          elif tok in ("--port", "-p") and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                              port = tokens[i + 1]
+                              i += 2
+                              continue
+                          elif (tok.startswith("--port=") or tok.startswith("-p=")) and tok.split("=", 1)[1].isdigit():
+                              port = tok.split("=", 1)[1]
+                          i += 1
+                  if host in ("127.0.0.1", "localhost", "::1"):
+                      fmt_host = "[::1]" if host == "::1" else host
+                      print(f"http://{fmt_host}:{port}")
               - "{{ dagu_service_script | default('/usr/local/bin/dagu-service') }}"
           register: dagu_service_bind_check
           changed_when: false
@@ -195,8 +195,7 @@
                 /command/s6-svc -h /run/service/trowel
               fi
           when: >-
-            rendered_templates.results | selectattr('changed')
-            | map(attribute='dest') | select('match', '/etc/trowel/') | list | length > 0
+            rendered_templates.results | selectattr('changed') | map(attribute='dest') | select('match', '/etc/trowel/') | list | length > 0
 
         # mTLS proxy in front of loopback Dagu: accepts only host edge's client cert
         # signed by the homelab CA (DNS SAN edge.homelab.internal) and forwards to
@@ -212,9 +211,7 @@
 
         - name: Ensure self-signed TLS certificate exists for Dagu mTLS proxy
           when: >-
-            (dagu_proxy_enabled | default(true) | bool)
-            and dagu_proxy_prereqs.results[0].stat.exists
-            and dagu_proxy_prereqs.results[1].stat.exists
+            (dagu_proxy_enabled | default(true) | bool) and dagu_proxy_prereqs.results[0].stat.exists and dagu_proxy_prereqs.results[1].stat.exists
           ansible.builtin.shell:
             cmd: |
               set -eu
@@ -246,9 +243,7 @@
 
         - name: Deploy Caddy mTLS proxy snippet for Dagu
           when: >-
-            (dagu_proxy_enabled | default(true) | bool)
-            and dagu_proxy_prereqs.results[0].stat.exists
-            and dagu_proxy_prereqs.results[1].stat.exists
+            (dagu_proxy_enabled | default(true) | bool) and dagu_proxy_prereqs.results[0].stat.exists and dagu_proxy_prereqs.results[1].stat.exists
           ansible.builtin.template:
             src: templates/dagu-proxy.caddy.j2
             dest: /etc/caddy/system.d/dagu-proxy.caddy
@@ -288,9 +283,7 @@
           when: >-
             ((rendered_templates.results | default([])) | selectattr('changed')
              | map(attribute='dest') | select('match', '/etc/caddy/') | list | length > 0)
-            or (dagu_proxy_cert.changed | default(false))
-            or (dagu_proxy_caddy.changed | default(false))
-            or (dagu_proxy_caddy_removed.changed | default(false))
+            or (dagu_proxy_cert.changed | default(false)) or (dagu_proxy_caddy.changed | default(false)) or (dagu_proxy_caddy_removed.changed | default(false))
 
         # Dagu reads /etc/dagu/config.yml only at startup; queued runs execute in detached
         # subprocesses, so restarting the supervised server does not interrupt ansible-sync.
@@ -311,8 +304,7 @@
           register: dagu_restarted
           changed_when: "'restarted' in (dagu_restarted.stdout | default(''))"
           when: >-
-            rendered_templates.results | selectattr('changed')
-            | map(attribute='dest') | select('equalto', '/etc/dagu/config.yml') | list | length > 0
+            rendered_templates.results | selectattr('changed') | map(attribute='dest') | select('equalto', '/etc/dagu/config.yml') | list | length > 0
 
         # On PATH, so `git automation <cmd>` works; the hooks of the toha templates use it
         - name: Install git-automation
@@ -552,35 +544,35 @@
               - python3
               - -c
               - |
-                import http.client, signal, sys, time, urllib.error, urllib.request
-                url = sys.argv[1]
-                budget = max(0.1, float(sys.argv[2]))
-                def _expired(_signum, _frame):
-                    print("unreachable", flush=True)
-                    raise SystemExit(0)
-                signal.signal(signal.SIGALRM, _expired)
-                signal.setitimer(signal.ITIMER_REAL, budget)
-                deadline = time.monotonic() + budget
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        signal.setitimer(signal.ITIMER_REAL, 0)
-                        print("unreachable", flush=True)
-                        raise SystemExit(0)
-                    try:
-                        with urllib.request.urlopen(url, timeout=min(2.0, remaining)) as resp:
-                            if resp.status == 200 and time.monotonic() <= deadline:
-                                signal.setitimer(signal.ITIMER_REAL, 0)
-                                print("healthy", flush=True)
-                                raise SystemExit(0)
-                    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
-                        pass
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        signal.setitimer(signal.ITIMER_REAL, 0)
-                        print("unreachable", flush=True)
-                        raise SystemExit(0)
-                    time.sleep(min(0.5, remaining))
+                  import http.client, signal, sys, time, urllib.error, urllib.request
+                  url = sys.argv[1]
+                  budget = max(0.1, float(sys.argv[2]))
+                  def _expired(_signum, _frame):
+                      print("unreachable", flush=True)
+                      raise SystemExit(0)
+                  signal.signal(signal.SIGALRM, _expired)
+                  signal.setitimer(signal.ITIMER_REAL, budget)
+                  deadline = time.monotonic() + budget
+                  while True:
+                      remaining = deadline - time.monotonic()
+                      if remaining <= 0:
+                          signal.setitimer(signal.ITIMER_REAL, 0)
+                          print("unreachable", flush=True)
+                          raise SystemExit(0)
+                      try:
+                          with urllib.request.urlopen(url, timeout=min(2.0, remaining)) as resp:
+                              if resp.status == 200 and time.monotonic() <= deadline:
+                                  signal.setitimer(signal.ITIMER_REAL, 0)
+                                  print("healthy", flush=True)
+                                  raise SystemExit(0)
+                      except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
+                          pass
+                      remaining = deadline - time.monotonic()
+                      if remaining <= 0:
+                          signal.setitimer(signal.ITIMER_REAL, 0)
+                          print("unreachable", flush=True)
+                          raise SystemExit(0)
+                      time.sleep(min(0.5, remaining))
               - "{{ (dagu_effective_dagu_url | default(dagu_triage_dagu_url | default('http://127.0.0.1:8080'))) }}/api/v1/health"
               - "{{ dagu_restart_wait_sec | default(15) }}"
           register: dagu_health_restarted
@@ -609,8 +601,7 @@
 
         - name: Reconcile Dagu failure triage notification routes
           when: >-
-            dagu_reachable and
-            ((dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool) or
+            dagu_reachable and ((dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool) or
              (dagu_triage_provisioned_marker.stat.exists | default(false)))
           ansible.builtin.command:
             argv:

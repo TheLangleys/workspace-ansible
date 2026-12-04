@@ -10,9 +10,7 @@
       - org in github_apps
       - github_apps[org] is mapping
     fail_msg: >-
-      The GitHub App map (github_apps) has no entry for organisation '{{ org }}', the `org` of
-      /etc/workspace/config.yml. Its keys are: {{ (github_apps | default({})).keys() | list | join(', ') }}.
-      A fork sets its own organisation's entry in fork/vars.yml (docs/fork-overlay.md).
+      The GitHub App map (github_apps) has no entry for organisation '{{ org }}', the `org` of /etc/workspace/config.yml. Its keys are: {{ (github_apps | default({})).keys() | list | join(', ') }}. A fork sets its own organisation's entry in fork/vars.yml (docs/fork-overlay.md).
     quiet: true
 
 - name: Check the organisation's automation App
@@ -22,9 +20,7 @@
       - github_apps[org].automation.user_id | default('') | string is match('^[0-9]+$')
       - github_apps[org].automation.login in (github_apps[org].apps | default({}))
     fail_msg: >-
-      github_apps.{{ org }}.automation needs `login`, an App login that is also under github_apps.{{ org }}.apps,
-      and `user_id`, its numeric GitHub user id. Automation (this playbook, Dagu, `git automation`) acts and
-      commits as it.
+      github_apps.{{ org }}.automation needs `login`, an App login that is also under github_apps.{{ org }}.apps, and `user_id`, its numeric GitHub user id. Automation (this playbook, Dagu, `git automation`) acts and commits as it.
     quiet: true
 
 - name: Check each harness's App is configured in the organisation's entry
@@ -32,8 +28,7 @@
     that:
       - item.value in (github_apps[org].apps | default({}))
     fail_msg: >-
-      github_apps.{{ org }}.harnesses.{{ item.key }} is '{{ item.value }}', which has no entry under
-      github_apps.{{ org }}.apps.
+      github_apps.{{ org }}.harnesses.{{ item.key }} is '{{ item.value }}', which has no entry under github_apps.{{ org }}.apps.
     quiet: true
   loop: "{{ github_apps[org].harnesses | default({}) | dict2items }}"
   loop_control:
@@ -44,6 +39,5 @@
 - name: Warn about harnesses without an App in the organisation's entry
   ansible.builtin.debug:
     msg: >-
-      No GitHub App for the '{{ item }}' harness in organisation '{{ org }}' (github_apps.{{ org }}.harnesses).
-      `gh` in {{ item }} sessions stops with an error; it never uses another organisation's App.
+      No GitHub App for the '{{ item }}' harness in organisation '{{ org }}' (github_apps.{{ org }}.harnesses). `gh` in {{ item }} sessions stops with an error; it never uses another organisation's App.
   loop: "{{ github_app_harnesses | difference((github_apps[org].harnesses | default({})).keys() | list) }}"

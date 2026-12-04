@@ -47,8 +47,8 @@
       - /usr/local/bin/s6-legacy-service
       - t3c-approvals
       - >-
-        {{ 'restart' if (t3c_approvals_bin.changed or t3c_approvals_run.changed
-           or rendered_templates.results | selectattr('changed') | map(attribute='dest')
-              | select('match', '/etc/t3c-approvals/') | list | length > 0) else '' }}
+          {{ 'restart' if (t3c_approvals_bin.changed or t3c_approvals_run.changed
+             or rendered_templates.results | selectattr('changed') | map(attribute='dest')
+                | select('match', '/etc/t3c-approvals/') | list | length > 0) else '' }}
   register: t3c_approvals_supervise
   changed_when: t3c_approvals_supervise.stdout | length > 0

@@ -60,6 +60,4 @@
   when: (workspace_standard_seed.rc | default(0)) != 0
   ansible.builtin.debug:
     msg: >-
-      WARNING: workspace-standard seed failed (exit {{ workspace_standard_seed.rc }}).
-      Dagu will retry on its next scheduled run.
-      {{ workspace_standard_seed.stderr | default(workspace_standard_seed.msg | default('')) | trim }}
+      WARNING: workspace-standard seed failed (exit {{ workspace_standard_seed.rc }}). Dagu will retry on its next scheduled run. {{ workspace_standard_seed.stderr | default(workspace_standard_seed.msg | default('')) | trim }}

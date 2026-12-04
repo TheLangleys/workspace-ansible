@@ -33,8 +33,7 @@
 
 - name: Install the latest extension release
   when: >-
-    _ext_manifest.content is not defined
-    or (_ext_manifest.content | b64decode | from_yaml).tag != _ext_tag
+    _ext_manifest.content is not defined or (_ext_manifest.content | b64decode | from_yaml).tag != _ext_tag
   block:
     - name: Create the extension directory
       ansible.builtin.file:

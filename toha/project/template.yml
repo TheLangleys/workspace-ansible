@@ -11,7 +11,7 @@ requires:
 interview:
   - id: project
     computed: "toha_target_name"
-  
+
   - id: proceed
     type: confirm
     prompt: "Proceed setting up project {{project}}?"
