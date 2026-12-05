@@ -24,6 +24,7 @@ for t in tasks:
 templates = {
     "etc/gh-vault-agent-app-token/config.yml.j2": "gh-config.yml",
     "etc/claude-code/managed-settings.json.j2": "managed-settings.json",
+    "etc/codex/config.toml.j2": "codex-config.toml",
     "etc/dagu/base.yml.j2": "dagu-base.yml",
     "usr/local/bin/git-automation.j2": "git-automation",
 }
@@ -73,6 +74,21 @@ grep -q '"GIT_AUTHOR_EMAIL": "350608332+wyrd-automation\[bot\]@users.noreply.git
 grep -q '"GH_LOGIN": "wyrd-automation\[bot\]"' "$tmp/out/automation-env.json" || fail "wyrd: automation login differs"
 [ "$(claude_login)" = 'wyrd-claude[bot]' ] || fail "wyrd: managed settings GH_LOGIN is '$(claude_login)'"
 ! grep -q 'No GitHub App for the' "$tmp/log" || fail "wyrd: unexpected missing-harness warning"
+"$py" -I - "$tmp/out" <<'PY'
+import json, sys, tomllib, yaml
+from pathlib import Path
+
+out = Path(sys.argv[1])
+base = yaml.safe_load((out / "dagu-base.yml").read_text())
+env = {key: value for entry in base["env"] for key, value in entry.items()}
+assert env["OPERATOR"] == "automation" and "GIT_OPERATOR" not in env, env.keys()
+automation = json.loads((out / "automation-env.json").read_text())
+assert {"OPERATOR", "GIT_OPERATOR"}.isdisjoint(automation), automation.keys()
+codex = tomllib.loads((out / "codex-config.toml").read_text())
+forwarded = codex["mcp_servers"]["mnemonic"]["env_vars"]
+assert {"OPERATOR", "T3CODE_THREAD_ID", "XDG_STATE_HOME"} <= set(forwarded), forwarded
+assert "GIT_OPERATOR" not in forwarded, forwarded
+PY
 
 # 2. A fork: its own organisation's entry in fork/vars.yml, without a grok App
 mkdir -p "$tmp/play/fork"

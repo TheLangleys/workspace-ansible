@@ -30,6 +30,14 @@ github_apps:
 
 The extension picks the App from `GH_LOGIN` before the harness markers. Claude Code's managed settings set `GH_LOGIN` to the Claude App, so it reaches stdio MCP servers, which may not get the `CLAUDECODE` marker, and replaces a login the session inherited, such as automation's. With no Claude App in the entry, they set it to `no GitHub App for harness claude in organisation <org>`, which no App has: Claude's `gh` calls stop with the extension's `no app configured for '...'`, instead of using an inherited login or running unauthenticated. `tests/claude-mcp-env.sh` checks with the installed Claude Code that a stdio MCP server gets the deployed `GH_LOGIN`, over an inherited one too.
 
+Dagu sets `OPERATOR=automation` in its base configuration. Mnemonic's Git library filters inherited `GIT_*` variables, so the Git shim uses `OPERATOR` to restore the automation App's commit identity when Mnemonic runs in a workflow. Workflow launchers clear both `OPERATOR` and the old `GIT_OPERATOR` before starting a T3 thread. T3 commits use the thread's registered human operator.
+
+### Roll out the Dagu selector
+
+1. Deploy the updated shared workflows first. The upstream watcher now passes its GitHub posting login as `POSTING_LOGIN`, and the thread launchers clear both Git selectors. The dependency merge workflow accepts both versions of the Dagu base configuration during rollout.
+2. Deploy the compatible Git shim from workspace-dotfiles. Confirm the dotfiles update ran in each workspace before applying the Ansible change there. The shim still accepts the old configuration during this step.
+3. Apply workspace-ansible to update the Dagu base and managed Codex Mnemonic configuration. The standalone Codex Mnemonic plugin also requires the updated shim when using an explicit operator.
+
 ## Checks
 
 `tasks/github_apps.yml` runs right after the fork's variables are loaded, before anything uses the entry:
