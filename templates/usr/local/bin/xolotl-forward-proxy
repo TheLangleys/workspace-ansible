@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Local loopback HTTP/1.1 CONNECT bridge for Xolotl's HTTPS forward proxy.
+
+Listens on loopback (default 127.0.0.1:18318) with no client credentials. For each
+CONNECT request, fetches the workspace's Xolotl client key on demand via
+--key-command (default /usr/local/bin/xolotl-api-key, which reads OpenBao through
+Wyrwood), opens a verified TLS connection to Xolotl's forward-proxy listener,
+sends CONNECT with Proxy-Authorization: Basic, and splices the streams.
+
+No secret is ever stored on disk, cached between connections, or logged.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import ipaddress
+import json
+import os
+import signal
+import ssl
+import sys
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+MAX_HEAD_BYTES = 16 * 1024
+COPY_CHUNK_BYTES = 64 * 1024
+DEFAULT_CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
+
+
+def log(message: str) -> None:
+    sys.stderr.write(f"[xolotl-forward-proxy] {message}\n")
+    sys.stderr.flush()
+
+
+def parse_upstream(raw: str) -> tuple[str, int]:
+    parts = urlsplit(raw.strip())
+    if parts.scheme.lower() != "https":
+        raise ValueError(f"upstream must use https:// (got {raw!r})")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("upstream URL must not contain embedded credentials")
+    if not parts.hostname:
+        raise ValueError(f"upstream URL is missing a host: {raw!r}")
+    port = parts.port if parts.port is not None else 8318
+    if not (1 <= port <= 65535):
+        raise ValueError(f"upstream port out of range: {port}")
+    return parts.hostname, port
+
+
+def is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def parse_connect_target(target: str) -> str | None:
+    """Validate RFC 9110 authority-form host:port target (strict printable ASCII)."""
+    if not target or any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in target):
+        return None
+    if target.startswith("["):
+        end = target.find("]")
+        if end == -1 or end + 2 > len(target) or target[end + 1] != ":":
+            return None
+        host = target[1:end]
+        port_str = target[end + 2 :]
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return None
+    else:
+        if target.count(":") != 1:
+            return None
+        host, port_str = target.rsplit(":", 1)
+        if not host:
+            return None
+    if not port_str.isdigit():
+        return None
+    port = int(port_str)
+    if not (1 <= port <= 65535):
+        return None
+    return target
+
+
+async def read_http_head(reader: asyncio.StreamReader, timeout: float) -> tuple[bytes, bytes]:
+    """Read an HTTP message head up to CRLFCRLF, returning (head_without_delim, trailing_bytes)."""
+    buf = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        idx = buf.find(b"\r\n\r\n")
+        if idx != -1:
+            return bytes(buf[:idx]), bytes(buf[idx + 4 :])
+        if len(buf) >= MAX_HEAD_BYTES:
+            raise HeadTooLargeError()
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError()
+        to_read = min(4096, MAX_HEAD_BYTES - len(buf))
+        chunk = await asyncio.wait_for(reader.read(to_read), timeout=remaining)
+        if not chunk:
+            raise EOFError("connection closed before end of HTTP headers")
+        buf.extend(chunk)
+
+
+class HeadTooLargeError(Exception):
+    pass
+
+
+async def fetch_key(command: list[str], timeout: float) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError("key command timed out") from None
+    if proc.returncode != 0:
+        raise RuntimeError(f"key command failed with exit {proc.returncode}")
+    key = stdout.decode("utf-8", errors="strict").rstrip("\r\n")
+    if not key or "\r" in key or "\n" in key or "\x00" in key:
+        raise RuntimeError("key command returned an empty or malformed key")
+    return key
+
+
+def http_error(status: int, reason: str, extra_headers: str = "") -> bytes:
+    return (
+        f"HTTP/1.1 {status} {reason}\r\n"
+        f"{extra_headers}"
+        f"Content-Length: 0\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii")
+
+
+async def pipe_stream(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+) -> None:
+    try:
+        while True:
+            data = await reader.read(COPY_CHUNK_BYTES)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionError, OSError, asyncio.CancelledError):
+        pass
+    finally:
+        try:
+            if writer.can_write_eof():
+                writer.write_eof()
+        except (ConnectionError, OSError):
+            pass
+
+
+class Bridge:
+    def __init__(
+        self,
+        upstream_host: str,
+        upstream_port: int,
+        key_command: list[str],
+        upstream_user: str,
+        ssl_context: ssl.SSLContext,
+        connect_timeout: float,
+    ) -> None:
+        self.upstream_host = upstream_host
+        self.upstream_port = upstream_port
+        self.key_command = key_command
+        self.upstream_user = upstream_user
+        self.ssl_context = ssl_context
+        self.connect_timeout = connect_timeout
+
+    async def handle_client(
+        self,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+    ) -> None:
+        upstream_writer: asyncio.StreamWriter | None = None
+        try:
+            try:
+                head, client_trailing = await read_http_head(client_reader, self.connect_timeout)
+            except HeadTooLargeError:
+                client_writer.write(http_error(431, "Request Header Fields Too Large"))
+                await client_writer.drain()
+                return
+            except asyncio.TimeoutError:
+                client_writer.write(http_error(408, "Request Timeout"))
+                await client_writer.drain()
+                return
+            except EOFError:
+                return
+
+            first_line = head.split(b"\r\n", 1)[0].decode("latin-1")
+            parts = first_line.split(" ")
+            if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+                client_writer.write(http_error(400, "Bad Request"))
+                await client_writer.drain()
+                return
+            method, raw_target, _version = parts
+            if method != "CONNECT":
+                client_writer.write(http_error(405, "Method Not Allowed", "Allow: CONNECT\r\n"))
+                await client_writer.drain()
+                return
+            target = parse_connect_target(raw_target)
+            if target is None:
+                client_writer.write(http_error(400, "Bad Request"))
+                await client_writer.drain()
+                return
+
+            try:
+                key = await fetch_key(self.key_command, self.connect_timeout)
+            except Exception as err:
+                log(f"CONNECT {target}: {err}")
+                client_writer.write(http_error(502, "Bad Gateway"))
+                await client_writer.drain()
+                return
+
+            auth_token = base64.b64encode(
+                f"{self.upstream_user}:{key}".encode("utf-8")
+            ).decode("ascii")
+            del key
+
+            try:
+                upstream_reader, upstream_writer = await asyncio.wait_for(
+                    asyncio.open_connection(
+                        self.upstream_host,
+                        self.upstream_port,
+                        ssl=self.ssl_context,
+                        server_hostname=self.upstream_host,
+                    ),
+                    timeout=self.connect_timeout,
+                )
+            except Exception as err:
+                log(f"CONNECT {target}: upstream connect failed: {type(err).__name__}: {err}")
+                client_writer.write(http_error(502, "Bad Gateway"))
+                await client_writer.drain()
+                return
+
+            connect_req = (
+                f"CONNECT {target} HTTP/1.1\r\n"
+                f"Host: {target}\r\n"
+                f"Proxy-Authorization: Basic {auth_token}\r\n\r\n"
+            ).encode("ascii")
+            del auth_token
+
+            try:
+                upstream_writer.write(connect_req)
+                await asyncio.wait_for(upstream_writer.drain(), timeout=self.connect_timeout)
+                up_head, up_trailing = await read_http_head(upstream_reader, self.connect_timeout)
+            except Exception as err:
+                log(f"CONNECT {target}: upstream handshake failed: {type(err).__name__}")
+                client_writer.write(http_error(502, "Bad Gateway"))
+                await client_writer.drain()
+                return
+
+            status_line = up_head.split(b"\r\n", 1)[0].decode("latin-1")
+            status_parts = status_line.split(" ", 2)
+            if len(status_parts) < 2 or not status_parts[1].isdigit():
+                log(f"CONNECT {target}: invalid upstream status line")
+                client_writer.write(http_error(502, "Bad Gateway"))
+                await client_writer.drain()
+                return
+            status_code = int(status_parts[1])
+            reason = (
+                status_parts[2].replace("\r", "").replace("\n", "")
+                if len(status_parts) == 3
+                else "Upstream Error"
+            )
+            if not (200 <= status_code < 300):
+                log(f"CONNECT {target}: upstream returned {status_code}")
+                # Do not send 407 to the local unauthenticated client; map to 502 instead.
+                client_status = 502 if status_code == 407 else status_code
+                client_reason = "Bad Gateway" if status_code == 407 else reason
+                client_writer.write(http_error(client_status, client_reason))
+                await client_writer.drain()
+                return
+
+            client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            if up_trailing:
+                client_writer.write(up_trailing)
+            await client_writer.drain()
+            if client_trailing:
+                upstream_writer.write(client_trailing)
+                await upstream_writer.drain()
+
+            t_c2u = asyncio.create_task(pipe_stream(client_reader, upstream_writer))
+            t_u2c = asyncio.create_task(pipe_stream(upstream_reader, client_writer))
+            done, pending = await asyncio.wait(
+                {t_c2u, t_u2c},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if t_u2c in done and t_c2u in pending:
+                # Upstream closed after sending EOF to client; give client a brief moment to close.
+                try:
+                    await asyncio.wait_for(t_c2u, timeout=2.0)
+                except asyncio.TimeoutError:
+                    t_c2u.cancel()
+                    await asyncio.gather(t_c2u, return_exceptions=True)
+            else:
+                # Client closed (and TLS upstream has no half-close); tear down the tunnel cleanly.
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        except (ConnectionError, OSError, asyncio.CancelledError):
+            pass
+        finally:
+            for writer in (upstream_writer, client_writer):
+                if writer is not None:
+                    try:
+                        writer.close()
+                        await writer.wait_closed()
+                    except (ConnectionError, OSError):
+                        pass
+
+
+def load_config(args: argparse.Namespace) -> dict[str, Any]:
+    cfg: dict[str, Any] = {}
+    if args.config:
+        with open(args.config, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if not isinstance(loaded, dict):
+            raise ValueError("config file must contain a JSON object")
+        cfg.update(loaded)
+    if args.listen_host is not None:
+        cfg["listen_host"] = args.listen_host
+    if args.listen_port is not None:
+        cfg["listen_port"] = args.listen_port
+    if args.upstream is not None:
+        cfg["upstream"] = args.upstream
+    if args.key_command is not None:
+        cfg["key_command"] = [args.key_command]
+    if args.upstream_user is not None:
+        cfg["upstream_user"] = args.upstream_user
+    if args.ca_file is not None:
+        cfg["ca_file"] = args.ca_file
+    if args.connect_timeout is not None:
+        cfg["connect_timeout_secs"] = args.connect_timeout
+    return cfg
+
+
+async def run_server(cfg: dict[str, Any]) -> None:
+    listen_host = str(cfg.get("listen_host", "127.0.0.1"))
+    if not is_loopback_host(listen_host):
+        raise ValueError(f"listen_host must be a loopback address (got {listen_host!r})")
+    listen_port = int(cfg.get("listen_port", 18318))
+    if not (0 <= listen_port <= 65535):
+        raise ValueError(f"listen_port out of range: {listen_port}")
+
+    upstream_raw = cfg.get("upstream", "")
+    if not isinstance(upstream_raw, str) or not upstream_raw.strip():
+        raise ValueError("upstream URL is required")
+    upstream_host, upstream_port = parse_upstream(upstream_raw)
+
+    raw_cmd = cfg.get("key_command", ["/usr/local/bin/xolotl-api-key"])
+    if isinstance(raw_cmd, str):
+        key_command = [raw_cmd]
+    elif isinstance(raw_cmd, list) and raw_cmd and all(isinstance(x, str) and x for x in raw_cmd):
+        key_command = raw_cmd
+    else:
+        raise ValueError("key_command must be a non-empty string or list of strings")
+
+    upstream_user = str(cfg.get("upstream_user", "agy"))
+    if not upstream_user or ":" in upstream_user or "\r" in upstream_user or "\n" in upstream_user:
+        raise ValueError("upstream_user must be non-empty and contain no ':' or newlines")
+
+    connect_timeout = float(cfg.get("connect_timeout_secs", 15.0))
+    if connect_timeout <= 0:
+        raise ValueError("connect_timeout_secs must be positive")
+
+    ca_file = cfg.get("ca_file")
+    if ca_file is None and Path(DEFAULT_CA_FILE).is_file():
+        ca_file = DEFAULT_CA_FILE
+    if ca_file:
+        ssl_context = ssl.create_default_context(cafile=str(ca_file))
+    else:
+        ssl_context = ssl.create_default_context()
+    ssl_context.check_hostname = True
+    ssl_context.verify_mode = ssl.CERT_REQUIRED
+
+    bridge = Bridge(
+        upstream_host=upstream_host,
+        upstream_port=upstream_port,
+        key_command=key_command,
+        upstream_user=upstream_user,
+        ssl_context=ssl_context,
+        connect_timeout=connect_timeout,
+    )
+
+    active_tasks: set[asyncio.Task[None]] = set()
+
+    def track_client(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        task = asyncio.create_task(bridge.handle_client(reader, writer))
+        active_tasks.add(task)
+        task.add_done_callback(active_tasks.discard)
+
+    server = await asyncio.start_server(
+        track_client,
+        host=listen_host,
+        port=listen_port,
+    )
+    sockets = server.sockets or []
+    bound = ", ".join(str(sock.getsockname()) for sock in sockets)
+    log(f"listening on {bound}, forwarding to https://{upstream_host}:{upstream_port}")
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    await stop_event.wait()
+    server.close()
+    for task in list(active_tasks):
+        task.cancel()
+    if active_tasks:
+        await asyncio.gather(*active_tasks, return_exceptions=True)
+    await server.wait_closed()
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Loopback CONNECT bridge for Xolotl forward proxy")
+    parser.add_argument("--config", help="Path to JSON configuration file")
+    parser.add_argument("--listen-host", help="Loopback bind host (default: 127.0.0.1)")
+    parser.add_argument("--listen-port", type=int, help="Loopback bind port (default: 18318)")
+    parser.add_argument("--upstream", help="Upstream Xolotl forward proxy https:// URL")
+    parser.add_argument("--key-command", help="Executable printing the Xolotl API key on stdout")
+    parser.add_argument("--upstream-user", help="Proxy-Authorization username (default: agy)")
+    parser.add_argument("--ca-file", help="CA bundle PEM for upstream TLS verification")
+    parser.add_argument("--connect-timeout", type=float, help="Connect/handshake timeout in seconds")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = parse_args(sys.argv[1:] if argv is None else argv)
+        cfg = load_config(args)
+        asyncio.run(run_server(cfg))
+    except KeyboardInterrupt:
+        return 0
+    except Exception as err:
+        log(f"fatal: {err}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

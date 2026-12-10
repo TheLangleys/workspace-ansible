@@ -1,0 +1,25 @@
+{%- set policy = {
+  'schemaVersion': 1,
+  'organization': (t3code_policy_organization | default(org, true)),
+} -%}
+{%- if xolotl_forward_proxy_effective_enabled | default(false) | bool -%}
+{%-   set _listen_host = xolotl_forward_proxy_listen_host | default('127.0.0.1', true) -%}
+{%-   set _listen_port = (xolotl_forward_proxy_listen_port | default(18318)) | int -%}
+{%-   set _proxy_host = ('[' ~ _listen_host ~ ']') if (':' in _listen_host and not _listen_host.startswith('[')) else _listen_host -%}
+{%-   set _ = policy.update({
+  'limits': {
+    'providers': {
+      'instances': {
+        'antigravity': {
+          'locked': true,
+          'environment': [
+            { 'name': 'HTTPS_PROXY', 'value': 'http://' ~ _proxy_host ~ ':' ~ (_listen_port | string) },
+            { 'name': 'NO_PROXY', 'value': (xolotl_forward_proxy_no_proxy | default('localhost,127.0.0.1,::1,.internal,.local', true)) },
+          ],
+        },
+      },
+    },
+  },
+}) -%}
+{%- endif -%}
+{{ policy | to_nice_json }}

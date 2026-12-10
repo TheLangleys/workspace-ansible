@@ -1,0 +1,118 @@
+---
+# Local loopback HTTP CONNECT bridge for Xolotl's HTTPS forward proxy, plus T3 Code's managed
+# policy validation and restart. Its configuration (/etc/xolotl-forward-proxy/config.json) and
+# /etc/t3code/policy.json are rendered by the generic template task in container.yml so fork
+# overlays can replace either file.
+- name: Install xolotl-forward-proxy
+  ansible.builtin.copy:
+    src: templates/usr/local/bin/xolotl-forward-proxy
+    dest: /usr/local/bin/xolotl-forward-proxy
+    owner: root
+    group: root
+    mode: '0755'
+  register: xolotl_forward_proxy_bin
+
+# Legacy s6-overlay longrun (same pattern as t3c-approvals): s6-overlay compiles s6-rc.d before
+# ansible-setup runs, then legacy-services copies /etc/services.d into /run/service after it.
+- name: Create the xolotl-forward-proxy service directory
+  when: xolotl_forward_proxy_effective_enabled | default(false) | bool
+  ansible.builtin.file:
+    path: /etc/services.d/xolotl-forward-proxy
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the xolotl-forward-proxy service
+  when: xolotl_forward_proxy_effective_enabled | default(false) | bool
+  ansible.builtin.copy:
+    src: templates/etc/services.d/xolotl-forward-proxy/run
+    dest: /etc/services.d/xolotl-forward-proxy/run
+    owner: root
+    group: root
+    mode: '0755'
+  register: xolotl_forward_proxy_run
+
+- name: Supervise xolotl-forward-proxy
+  when: xolotl_forward_proxy_effective_enabled | default(false) | bool
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/s6-legacy-service
+      - xolotl-forward-proxy
+      - >-
+          {{ 'restart' if (xolotl_forward_proxy_bin.changed or (xolotl_forward_proxy_run.changed | default(false))
+             or (ca_certificates.changed | default(false))
+             or rendered_templates.results | selectattr('changed') | map(attribute='dest')
+                | select('match', '/etc/xolotl-forward-proxy/') | list | length > 0) else '' }}
+  register: xolotl_forward_proxy_supervise
+  changed_when: xolotl_forward_proxy_supervise.stdout | length > 0
+
+- name: Stop and remove xolotl-forward-proxy service when disabled
+  when: not (xolotl_forward_proxy_effective_enabled | default(false) | bool)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      changed=0
+      if [ -d /etc/services.d/xolotl-forward-proxy ]; then
+        rm -rf /etc/services.d/xolotl-forward-proxy
+        changed=1
+      fi
+      if [ -x /command/s6-svok ] && /command/s6-svok /run/service/xolotl-forward-proxy 2>/dev/null; then
+        /command/s6-svc -d /run/service/xolotl-forward-proxy
+        changed=1
+      fi
+      [ "$changed" = 1 ] && echo stopped || true
+  register: xolotl_forward_proxy_stopped
+  changed_when: "'stopped' in (xolotl_forward_proxy_stopped.stdout | default(''))"
+
+# Validate /etc/t3code/policy.json with the installed T3 Code CLI before restarting t3code-server,
+# because T3 Code refuses to start on an invalid policy. Only a successful `t3 policy check` permits
+# the restart below.
+- name: Validate T3 Code managed policy when t3 CLI supports policy check
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      policy="{{ t3code_policy_path | default('/etc/t3code/policy.json') }}"
+      [ -f "$policy" ] || exit 0
+      t3_bin="{{ t3code_cli_path | default('') }}"
+      if [ -z "$t3_bin" ]; then
+        if [ -x /usr/local/lib/t3code-server/t3code-runtime ]; then
+          t3_bin="$(HOME=/home/vscode /usr/local/lib/t3code-server/t3code-runtime selected-entry 2>/dev/null || true)"
+        fi
+        if [ -z "$t3_bin" ] || [ ! -x "$t3_bin" ]; then
+          t3_bin="$(command -v t3 2>/dev/null || true)"
+        fi
+      fi
+      [ -n "$t3_bin" ] && [ -x "$t3_bin" ] || exit 0
+      if env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy --help >/dev/null 2>&1; then
+        env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy check "$policy" >/dev/null
+        echo validated
+      fi
+  register: t3code_policy_validation
+  changed_when: false
+  when: >-
+    rendered_templates.results | selectattr('changed') | map(attribute='dest')
+    | select('equalto', (t3code_policy_path | default('/etc/t3code/policy.json'))) | list | length > 0
+
+# T3 Code reads /etc/t3code/policy.json only at startup and automatically restarts active agent
+# threads when restarted. At container boot t3code-server waits for ansible-setup, so only restart
+# when the service is already supervised and up and policy validation succeeded.
+- name: Restart t3code-server when its managed policy changed
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      s6_bin="{{ s6_command_dir | default('/command') }}"
+      svc="{{ t3code_service_dir | default('/run/service/t3code-server') }}"
+      if [ -x "$s6_bin/s6-svok" ] && "$s6_bin/s6-svok" "$svc" 2>/dev/null; then
+        t3_up="$("$s6_bin/s6-svstat" -o up "$svc")"
+        if [ "$t3_up" = "true" ]; then
+          "$s6_bin/s6-svc" -r "$svc"
+          echo restarted
+        fi
+      fi
+  register: t3code_restarted
+  changed_when: "'restarted' in (t3code_restarted.stdout | default(''))"
+  when: >-
+    (t3code_policy_validation.stdout | default('') | trim) == 'validated'
+    and (rendered_templates.results | selectattr('changed') | map(attribute='dest')
+         | select('equalto', (t3code_policy_path | default('/etc/t3code/policy.json'))) | list | length > 0)

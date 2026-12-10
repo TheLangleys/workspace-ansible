@@ -1,0 +1,9 @@
+#!/command/with-contenv bash
+# The xolotl-forward-proxy service: local loopback HTTP CONNECT bridge to Xolotl's HTTPS forward
+# proxy, reading the workspace's Xolotl key from OpenBao via Wyrwood on each CONNECT so no secret
+# is stored on disk or in client environment variables.
+# A legacy s6-overlay longrun, so that the playbook can add it: s6-overlay compiles s6-rc.d before
+# ansible-setup runs, and copies /etc/services.d into /run/service after it.
+exec s6-setuidgid vscode env HOME=/home/vscode USER=vscode LOGNAME=vscode \
+    BAO_ADDR="${BAO_ADDR:-unix:///run/wyrwood/vault.sock}" \
+    /usr/local/bin/xolotl-forward-proxy --config /etc/xolotl-forward-proxy/config.json 2>&1

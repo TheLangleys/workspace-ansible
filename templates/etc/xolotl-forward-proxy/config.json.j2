@@ -1,0 +1,10 @@
+{%- set cfg = {
+  'listen_host': (xolotl_forward_proxy_listen_host | default('127.0.0.1', true)),
+  'listen_port': ((xolotl_forward_proxy_listen_port | default(18318)) | int),
+  'upstream': (xolotl_forward_proxy_effective_upstream | default('', true)),
+  'key_command': [(xolotl_forward_proxy_key_command | default('/usr/local/bin/xolotl-api-key', true))],
+  'upstream_user': (xolotl_forward_proxy_upstream_user | default('agy', true)),
+  'ca_file': (xolotl_forward_proxy_ca_file | default('/etc/ssl/certs/ca-certificates.crt', true)),
+  'connect_timeout_secs': ((xolotl_forward_proxy_connect_timeout_secs | default(15)) | int),
+} -%}
+{{ cfg | to_nice_json }}
