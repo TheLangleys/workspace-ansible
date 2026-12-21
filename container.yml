@@ -43,6 +43,10 @@
       ansible.builtin.include_vars:
         file: /etc/workspace/config.yml
 
+    - name: Record workspace Docker mode before fork overrides
+      ansible.builtin.set_fact:
+        workspace_docker_mode: "{{ docker | default('', true) | string | trim }}"
+
     # Fork overlay (docs/fork-overlay.md). Upstream never commits under fork/, so a fork's files
     # there never conflict with a sync. All three paths are optional.
     - name: Look for the fork overlay
@@ -101,6 +105,8 @@
                       | map('relpath', fork_template_root)
                       | zip((fork_template_files.files | default([])) | map(attribute='path')))) }}
 
+        # docker/daemon.json.j2 (when provided by a fork overlay) is rendered by tasks/docker.yml
+        # so it shares the Docker-in-Docker mode guard and pre-install JSON validation.
         - name: Ensure target subdirectories exist under /etc
           ansible.builtin.file:
             path: "/etc/{{ item }}"
@@ -108,7 +114,10 @@
             owner: root
             group: root
             mode: '0755'
-          loop: "{{ etc_templates | dict2items | map(attribute='key') | map('dirname') | select | unique | sort }}"
+          loop: >-
+            {{ etc_templates | dict2items
+               | rejectattr('key', 'equalto', 'docker/daemon.json.j2')
+               | map(attribute='key') | map('dirname') | select | unique | sort }}
 
         # Only default Dagu to auth.mode: none (and auto-enable triage without
         # Vault credentials) when the container's dagu-service binds loopback,
@@ -210,7 +219,10 @@
             owner: root
             group: root
             mode: '0644'
-          loop: "{{ etc_templates | dict2items | sort(attribute='key') }}"
+          loop: >-
+            {{ etc_templates | dict2items
+               | rejectattr('key', 'equalto', 'docker/daemon.json.j2')
+               | sort(attribute='key') }}
           loop_control:
             label: "{{ item.key }}"
           register: rendered_templates
@@ -436,6 +448,9 @@
 
         - name: Configure the Xolotl forward proxy bridge and T3 Code policy
           ansible.builtin.import_tasks: tasks/xolotl-forward-proxy.yml
+
+        - name: Configure Docker-in-Docker daemon settings
+          ansible.builtin.import_tasks: tasks/docker.yml
 
     - name: Apply system-wide configurations as vscode
       become: true

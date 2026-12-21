@@ -1,0 +1,67 @@
+---
+# Configure /etc/docker/daemon.json for Docker-in-Docker workspaces so container logs rotate and
+# BuildKit garbage collection bounds disk usage. The docker-in-docker feature's prepare oneshot
+# waits on ansible-setup, so this file is in place before dockerd starts on boot. Workspaces with
+# docker: none or docker-outside-of-docker have no local dockerd and are left untouched.
+- name: Check whether the docker-in-docker s6 service is installed
+  ansible.builtin.stat:
+    path: "{{ docker_in_docker_s6_rc_dir | default('/etc/s6-overlay/s6-rc.d/docker-in-docker') }}"
+  register: docker_in_docker_s6_rc
+
+- name: Record whether Docker-in-Docker daemon configuration applies
+  ansible.builtin.set_fact:
+    docker_in_docker_effective_enabled: >-
+      {%- set mode = workspace_docker_mode | default('', true) | string | trim -%}
+      {{ (mode == 'docker-in-docker')
+         if (mode | length > 0)
+         else (docker_in_docker_s6_rc.stat.isdir | default(false)) }}
+    docker_daemon_effective_config_path: "{{ docker_daemon_config_path | default('/etc/docker/daemon.json') }}"
+    docker_daemon_effective_template: >-
+      {{ (etc_templates | default({})).get('docker/daemon.json.j2', 'templates/docker-daemon.json.j2') }}
+
+- name: Ensure the Docker daemon configuration directory exists
+  when: >-
+    (docker_in_docker_effective_enabled | bool)
+    and (docker_daemon_managed | default(true) | bool)
+  ansible.builtin.file:
+    path: "{{ docker_daemon_effective_config_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Deploy /etc/docker/daemon.json for Docker-in-Docker
+  when: >-
+    (docker_in_docker_effective_enabled | bool)
+    and (docker_daemon_managed | default(true) | bool)
+  ansible.builtin.template:
+    src: "{{ docker_daemon_effective_template }}"
+    dest: "{{ docker_daemon_effective_config_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: "{{ ansible_playbook_python }} -c 'import json, sys; data = json.load(open(sys.argv[1])); assert isinstance(data, dict)' %s"
+  register: docker_daemon_json
+
+# At container boot docker-in-docker waits for ansible-setup, so it is not up yet. On a live
+# ansible-sync send SIGHUP so dockerd reloads live-reloadable settings without killing running
+# containers; startup-only settings such as log-driver and builder.gc take effect on the next
+# dockerd or container restart.
+- name: Reload dockerd when its daemon configuration changed
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      s6_bin="{{ s6_command_dir | default('/command') }}"
+      svc="{{ docker_in_docker_service_dir | default('/run/service/docker-in-docker') }}"
+      if [ -x "$s6_bin/s6-svok" ] && "$s6_bin/s6-svok" "$svc" 2>/dev/null; then
+        docker_up="$("$s6_bin/s6-svstat" -o up "$svc")"
+        if [ "$docker_up" = "true" ]; then
+          "$s6_bin/s6-svc" -h "$svc"
+          echo reloaded
+        fi
+      fi
+  register: dockerd_reloaded
+  changed_when: "'reloaded' in (dockerd_reloaded.stdout | default(''))"
+  when: >-
+    (docker_in_docker_effective_enabled | bool)
+    and (docker_daemon_json.changed | default(false))

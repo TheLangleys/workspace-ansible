@@ -1,0 +1,19 @@
+{%- set default_log_opts = {
+  'max-size': (docker_daemon_log_max_size | default('10m')) | string,
+  'max-file': (docker_daemon_log_max_file | default('3')) | string,
+} -%}
+{%- set effective_log_opts = docker_daemon_log_opts if (docker_daemon_log_opts is defined) else default_log_opts -%}
+{%- set default_config = {
+  'log-driver': (docker_daemon_log_driver | default('json-file')) | string,
+  'builder': {
+    'gc': {
+      'enabled': docker_daemon_buildkit_gc_enabled | default(true) | bool,
+      'defaultKeepStorage': (docker_daemon_buildkit_gc_default_keep_storage | default('10GB')) | string,
+    },
+  },
+} -%}
+{%- if effective_log_opts -%}
+{%- set default_config = default_config | combine({'log-opts': effective_log_opts}) -%}
+{%- endif -%}
+{%- set effective_config = default_config | combine(docker_daemon_config | default({}), recursive=true) -%}
+{{ effective_config | to_nice_json }}
