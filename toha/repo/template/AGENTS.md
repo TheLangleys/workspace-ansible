@@ -1,5 +1,6 @@
 <{{repo}}-context-instructions>
-This is the folder for working with {{org}}/{{repo}}
+This is the folder for working with {{org}}/{{repo}}. It is a repository folder inside a project folder, its parent (`..`). The project's memory, references and tasks are in the parent: `../memory`, `../references` and `../tasks`. Never create them here.
+
 ```tree
 .
 ├── {{repo}}.git/      # The bare git repo
