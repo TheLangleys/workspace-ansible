@@ -24,6 +24,8 @@ The GitHub Apps that agents and automation act as come from one map keyed by org
 
 See [Approval watcher](docs/approval-watcher.md) to configure or test the `t3c-approvals` service.
 
+The playbook installs `/etc/services.d/user-services`, a legacy s6-overlay longrun that runs a `vscode`-owned `s6-svscan` supervisor on `/home/vscode/.local/state/user-services` as a sibling of `t3code-server` under PID 1. Agents manage long-lived servers and workspace-hosted sites in that supervisor through `workspace-service` (from `workspace-dotfiles`), so services outlive T3 Code threads without needing `sudo`. Run `tests/user-services.sh` to verify deployment, idempotency, and restart behavior.
+
 A workspace on forks adds its own vars, `/etc` templates and tasks under `fork/`, which upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
 
 ## Standard workflows

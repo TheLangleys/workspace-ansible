@@ -1,0 +1,19 @@
+#!/bin/bash -p
+# The user-services supervisor: runs a vscode-owned s6-svscan instance as a sibling of
+# t3code-server under PID 1 so long-lived agent servers and hosted sites outlive T3 Code threads.
+# A legacy s6-overlay longrun, so that the playbook can add it: s6-overlay compiles s6-rc.d
+# before ansible-setup runs, and copies /etc/services.d into /run/service after it.
+set -euo pipefail
+service_path=$PATH
+export PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
+[ "${S6_KEEP_ENV:-}" != 1 ] || PATH=$service_path
+exec /command/s6-setuidgid vscode /command/with-contenv /bin/sh -c '
+  set -eu
+  export HOME=/home/vscode USER=vscode LOGNAME=vscode
+  case ":${PATH:-}:" in *":/home/vscode/.npm-global/bin:"*) ;; *) PATH="/home/vscode/.npm-global/bin${PATH:+:$PATH}" ;; esac
+  case ":${PATH:-}:" in *":/home/vscode/.local/bin:"*) ;; *) PATH="/home/vscode/.local/bin${PATH:+:$PATH}" ;; esac
+  export PATH
+  dir="${USER_SERVICES_DIR:-/home/vscode/.local/state/user-services}"
+  mkdir -p "$dir"
+  exec /command/s6-svscan -- "$dir"
+' 2>&1

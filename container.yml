@@ -437,6 +437,9 @@
         - name: Configure the approval watcher
           ansible.builtin.import_tasks: tasks/approval-watcher.yml
 
+        - name: Configure the user-services supervisor
+          ansible.builtin.import_tasks: tasks/user-services.yml
+
         # The homelab CA is bind-mounted read-only into /usr/local/share/ca-certificates at run time, so the image's
         # trust store does not have it. Every start and every ansible-sync rebuilds the store from that directory.
         - name: Refresh the CA trust store

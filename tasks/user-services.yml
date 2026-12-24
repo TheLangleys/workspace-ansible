@@ -1,0 +1,42 @@
+---
+# The user-services supervisor runs a vscode-owned s6-svscan instance outside T3 Code's process
+# tree so agent-launched servers and workspace-hosted sites outlive T3 threads.
+# A legacy s6-overlay longrun (same pattern as t3c-approvals and xolotl-forward-proxy): s6-overlay
+# compiles s6-rc.d before ansible-setup runs, then legacy-services copies /etc/services.d into
+# /run/service after it.
+- name: Create the user-services service directory
+  ansible.builtin.file:
+    path: /etc/services.d/user-services
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the user-services supervisor run script
+  ansible.builtin.copy:
+    src: templates/etc/services.d/user-services/run
+    dest: /etc/services.d/user-services/run
+    owner: root
+    group: root
+    mode: '0755'
+  register: user_services_run
+
+# Supervises a legacy longrun now, when its boot's legacy-services oneshot has already run.
+- name: Install s6-legacy-service
+  ansible.builtin.copy:
+    src: templates/usr/local/bin/s6-legacy-service
+    dest: /usr/local/bin/s6-legacy-service
+    owner: root
+    group: root
+    mode: '0755'
+
+# At startup this leaves the service to legacy-services; on a later ansible-sync it adds the
+# service, or restarts it when its run file changed.
+- name: Supervise user-services
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/s6-legacy-service
+      - user-services
+      - "{{ 'restart' if user_services_run.changed else '' }}"
+  register: user_services_supervise
+  changed_when: user_services_supervise.stdout | length > 0
