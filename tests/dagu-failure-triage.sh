@@ -346,6 +346,7 @@ out = [{
     "vars": {
         "dagu_triage_enabled": False,
         "dagu_triage_dagu_url": f"http://127.0.0.1:{port2}",
+        "container_path": "{{ lookup('env', 'PATH') }}",
         "dagu_triage_state_dir": f"{tmp}/state2",
     },
     "tasks": selected,

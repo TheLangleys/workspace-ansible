@@ -29,7 +29,7 @@ play = {
     "hosts": "localhost",
     "connection": "local",
     "gather_facts": False,
-    "vars": {"workspace_active_services": {"stdout_lines": []}, "automation_git_env": {}},
+    "vars": {"workspace_active_services": {"stdout_lines": []}, "automation_git_env": {}, "container_path": "/usr/bin:/bin"},
     "tasks": [seed, warning, {"ansible.builtin.debug": {"msg": "startup continued"}}],
 }
 (tmp / "play.json").write_text(json.dumps([play]))

@@ -8,6 +8,11 @@
   vars_files:
     - vars/github_apps.yml
   vars:
+    # The container's PATH, with the user's tools (brew, node). Root runs this playbook without the container's
+    # environment, because it names directories that the user can write, so never give this to a task that runs as
+    # root. s6-overlay keeps each variable in a file here, unless the container sets S6_KEEP_ENV=1; no workspace does.
+    container_path: "{{ lookup('ansible.builtin.file', '/run/s6/container_environment/PATH') }}"
+
     # The GitHub Apps of this workspace's organisation: its entry in github_apps, and no other.
     # tasks/github_apps.yml checks it before anything uses it.
     github_app: "{{ github_apps[org] }}"
@@ -493,8 +498,8 @@
           environment:
             BAO_ADDR: "{{ lookup('env', 'BAO_ADDR') }}"
             # sudo resets PATH to secure_path; the run_ scripts need the container's (brew, node)
-            PATH: "{{ lookup('env', 'PATH') }}"
-            NPM_CONFIG_PREFIX: "{{ lookup('env', 'NPM_CONFIG_PREFIX') }}"
+            PATH: "{{ container_path }}"
+            NPM_CONFIG_PREFIX: "{{ lookup('ansible.builtin.file', '/run/s6/container_environment/NPM_CONFIG_PREFIX', errors='ignore') | default('', true) }}"
             # run_after_gh-extensions.sh installs and upgrades extensions as the bot
             GH_LOGIN: "{{ automation_git_env.GH_LOGIN }}"
             # Not in a repository, so the shim can't take the owner from a remote
@@ -503,12 +508,12 @@
         - name: Ensure Toha supports template versions
           ansible.builtin.import_tasks: tasks/upgrade_toha.yml
           environment:
-            PATH: "{{ lookup('env', 'PATH') }}"
+            PATH: "{{ container_path }}"
 
         # Repos run after the dotfiles: the gh shim and its app-token config come from them
         - name: Clone and check out repositories as the automation App
           # PATH as in "Apply dotfiles": init_local_workflows.yml runs toha from brew
-          environment: "{{ automation_git_env | combine({'BAO_ADDR': lookup('env', 'BAO_ADDR'), 'PATH': lookup('env', 'PATH')}) }}"
+          environment: "{{ automation_git_env | combine({'BAO_ADDR': lookup('env', 'BAO_ADDR'), 'PATH': container_path}) }}"
           block:
             # Repos ===========================================================
             - name: Clone memory
@@ -587,7 +592,7 @@
               - "{{ dagu_triage_project | default('/workflows/local') }}"
               - Workflows
           environment:
-            PATH: "{{ lookup('env', 'PATH') }}"
+            PATH: "{{ container_path }}"
             WORKSPACE_NAME: "{{ name }}"
           register: triage_t3_project
           changed_when: "'Already a T3 project' not in triage_t3_project.stdout and 'No t3 CLI' not in triage_t3_project.stdout"
@@ -665,17 +670,15 @@
               - --config
               - /etc/dagu/triage.json
           environment:
-            PATH: "{{ lookup('env', 'PATH') }}"
+            PATH: "{{ container_path }}"
             BAO_ADDR: "{{ lookup('env', 'BAO_ADDR') | default('unix:///run/wyrwood/vault.sock', true) }}"
             VAULT_ADDR: "{{ lookup('env', 'VAULT_ADDR') | default('unix:///run/wyrwood/vault.sock', true) }}"
           register: dagu_triage_reconcile_result
           changed_when: "(dagu_triage_reconcile_result.stdout | default('{}') | from_json).changed | default(false)"
 
-    # After the dotfiles and the Toha version check.
+    # After the dotfiles and the Toha version check. The install runs toha from brew, as vscode.
     - name: Install toha templates as root
       become: true
-      environment:
-        PATH: "{{ lookup('env', 'PATH') }}"
       block:
         - name: Install toha templates
           ansible.builtin.include_tasks: tasks/install_toha_templates.yml

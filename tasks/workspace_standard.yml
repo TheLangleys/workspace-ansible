@@ -54,7 +54,7 @@
     creates: /workflows/local/dags/_standard/.commit
   register: workspace_standard_seed
   failed_when: false
-  environment: "{{ automation_git_env | combine({'BAO_ADDR': lookup('env', 'BAO_ADDR'), 'PATH': lookup('env', 'PATH')}) }}"
+  environment: "{{ automation_git_env | combine({'BAO_ADDR': lookup('env', 'BAO_ADDR'), 'PATH': container_path}) }}"
 
 - name: Warn if the standard DAG seed failed
   when: (workspace_standard_seed.rc | default(0)) != 0

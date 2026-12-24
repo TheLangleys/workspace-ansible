@@ -1,12 +1,16 @@
 ---
 # Install the templates by their playbook commit. Toha records the Git commit
 # separately from the declared template version and needs it to render old bases.
+# Run as root, after the dotfiles. toha comes from brew, which vscode can write, so only vscode runs it.
 - name: Install the Git-backed system Toha templates
   vars:
     toha_data_dir: /usr/local/share/toha
     toha_template_history_dir: /workspace/.toha-template-history
     _toha_source: "file://{{ toha_template_history_dir }}"
     _toha_checkout: "{{ toha_data_dir }}/installed/{{ _toha_revision.stdout }}"
+    _toha_approvals: >-
+      {{ (_toha_registry.content | b64decode | from_yaml).templates.values()
+         | items2dict(key_name='name', value_name='approval') }}
   block:
     - name: Read the playbook Git revision
       ansible.builtin.command:
@@ -63,6 +67,7 @@
       ansible.builtin.tempfile:
         state: directory
         prefix: toha-approval-
+      become_user: vscode
       register: _toha_scratch
       changed_when: false
 
@@ -80,37 +85,46 @@
         XDG_DATA_HOME: "{{ _toha_scratch.path }}"
         XDG_CONFIG_HOME: "{{ _toha_scratch.path }}"
         XDG_CACHE_HOME: "{{ _toha_scratch.path }}"
+        PATH: "{{ container_path }}"
+      become_user: vscode
       loop: "{{ toha_templates }}"
       changed_when: false
 
     - name: Read the scratch Toha registry
       ansible.builtin.slurp:
         src: "{{ _toha_scratch.path }}/toha/templates.yml"
-      register: _toha_approvals
+      become_user: vscode
+      register: _toha_registry
 
-    - name: Install the exact template files for the recorded revision
+    # vscode could have changed the scratch registry, so root takes only the hashes from it. One that does not match
+    # the installed template approves nothing.
+    - name: Check the approvals
+      ansible.builtin.assert:
+        that: _toha_approvals[item] is match('^sha256:[0-9a-f]{64}\\Z')
+        fail_msg: "toha gave no valid approval for {{ item }}."
+      loop: "{{ toha_templates }}"
+
+    - name: Install the template files of the recorded revision
       ansible.builtin.copy:
-        src: "{{ item.value.path }}/"
-        dest: "{{ _toha_checkout }}/{{ item.value.name }}/"
+        src: "{{ playbook_dir }}/toha/{{ item }}/"
+        dest: "{{ _toha_checkout }}/{{ item }}/"
         owner: root
         group: root
         mode: preserve
         directory_mode: '0755'
-      loop: "{{ (_toha_approvals.content | b64decode | from_yaml).templates | dict2items }}"
-      loop_control:
-        label: "{{ item.value.name }}"
+      loop: "{{ toha_templates }}"
 
     - name: Publish the system Toha registry
       ansible.builtin.copy:
         content: |
           templates:
-          {% for entry in (_toha_approvals.content | b64decode | from_yaml).templates.values() %}
-            {{ (_toha_source ~ '#toha/' ~ entry.name) | to_json }}:
-              name: {{ entry.name }}
+          {% for template in toha_templates %}
+            {{ (_toha_source ~ '#toha/' ~ template) | to_json }}:
+              name: {{ template }}
               source: {{ _toha_source | to_json }}
-              commit: {{ entry.commit | to_json }}
-              approval: {{ entry.approval }}
-              path: {{ (_toha_checkout ~ '/' ~ entry.name) | to_json }}
+              commit: {{ _toha_revision.stdout | to_json }}
+              approval: {{ _toha_approvals[template] }}
+              path: {{ (_toha_checkout ~ '/' ~ template) | to_json }}
           {% endfor %}
         dest: "{{ toha_data_dir }}/templates.yml"
         owner: root
@@ -128,5 +142,6 @@
       ansible.builtin.file:
         path: "{{ _toha_scratch.path }}"
         state: absent
+      become_user: vscode
       when: _toha_scratch.path is defined
       changed_when: false
