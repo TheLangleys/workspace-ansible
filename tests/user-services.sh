@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Checks tasks/user-services.yml deployment, idempotency, restart-on-change behavior, and the
-# user-services supervisor script's PATH setup and s6-svscan launch against temporary directories.
-# Never modifies /etc or /run.
+# Checks tasks/user-services.yml deployment, idempotency, no-restart-on-change behavior, root
+# privilege-drop hygiene, and live s6-svscan supervision from the shipped run script against
+# temporary directories. Never modifies /etc or /run.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -80,49 +80,65 @@ export S6_LEGACY_LOG="$tmp/s6-legacy.log"
 export S6_LEGACY_STATE="$tmp/s6-legacy.state"
 : > "$S6_LEGACY_LOG"
 
-# First run: installs run script (changed=true) and calls s6-legacy-service (which adds when not yet supervised).
+# First run: installs run script and calls s6-legacy-service user-services (no restart arg).
 ansible-playbook "$tmp/play/site.yml" >/dev/null
 [ -x "$tmp/etc/services.d/user-services/run" ] || fail "run script not installed or not executable"
-grep -qx 'user-services|restart' "$S6_LEGACY_LOG" || fail "unexpected first call: $(cat "$S6_LEGACY_LOG")"
+grep -qx 'user-services|' "$S6_LEGACY_LOG" || fail "unexpected first call: $(cat "$S6_LEGACY_LOG")"
 
-# Second run (unchanged): must NOT pass restart, so live user services are undisturbed.
+# Second run (unchanged): must not pass restart.
 : > "$S6_LEGACY_LOG"
 ansible-playbook "$tmp/play/site.yml" >/dev/null
 grep -qx 'user-services|' "$S6_LEGACY_LOG" || fail "unchanged run should not restart: $(cat "$S6_LEGACY_LOG")"
 
-# Third run (changed run script): must pass restart.
+# Third run (changed run script): must STILL not pass restart, so running user services stay up
+# and the updated run script applies at the next container start.
 printf '\n# test change\n' >> "$tmp/play/templates/etc/services.d/user-services/run"
 : > "$S6_LEGACY_LOG"
 ansible-playbook "$tmp/play/site.yml" >/dev/null
-grep -qx 'user-services|restart' "$S6_LEGACY_LOG" || fail "changed run did not restart: $(cat "$S6_LEGACY_LOG")"
-echo "ok: tasks/user-services.yml installs, stays idempotent, and restarts only on change"
+grep -qx 'user-services|' "$S6_LEGACY_LOG" || fail "changed run must not restart live supervisor: $(cat "$S6_LEGACY_LOG")"
+echo "ok: tasks/user-services.yml installs, stays idempotent, and never restarts a live supervisor"
 
-# 3. Verify the run script syntax and root-safety hygiene.
-bash -n "$root/templates/etc/services.d/user-services/run" || fail "run script failed bash -n"
-head -1 "$root/templates/etc/services.d/user-services/run" | grep -qx '#!/bin/bash -p' \
+# 3. Verify the exact root-executed lines of templates/etc/services.d/user-services/run.
+run_script="$root/templates/etc/services.d/user-services/run"
+bash -n "$run_script" || fail "run script failed bash -n"
+head -1 "$run_script" | grep -qx '#!/bin/bash -p' \
     || fail "run script must start with #!/bin/bash -p"
-grep -q 'export PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin' "$root/templates/etc/services.d/user-services/run" \
-    || fail "run script must set fixed root PATH before dropping privileges"
 
-# 4. Run the non-root portion of the supervisor (s6-svscan) when s6 is installed.
+actual_root_lines=$(awk '
+    NR == 1 { next }
+    /^[[:space:]]*(#|$)/ { next }
+    { print }
+    /^exec / { exit }
+' "$run_script")
+expected_root_lines=$(cat <<'EOF'
+set -euo pipefail
+service_path=$PATH
+export PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
+[ "${S6_KEEP_ENV:-}" != 1 ] || PATH=$service_path
+exec /command/s6-setuidgid vscode /command/with-contenv /bin/sh -c '
+EOF
+)
+[ "$actual_root_lines" = "$expected_root_lines" ] \
+    || fail "root privilege-drop preamble does not match expected sequence:\n$actual_root_lines"
+echo "ok: run script sets fixed root PATH and drops privileges before loading container env"
+
+# 4. Run the shipped run script (with only the root user switch and scan dir substituted) under s6.
 if [ -x /command/s6-svscan ]; then
     scandir="$tmp/user-services"
-    # Extract and run the inner sh command directly as current user (vscode) with USER_SERVICES_DIR.
-    USER_SERVICES_DIR="$scandir" /bin/sh -c '
-      set -eu
-      case ":${PATH:-}:" in *":/home/vscode/.npm-global/bin:"*) ;; *) PATH="/home/vscode/.npm-global/bin${PATH:+:$PATH}" ;; esac
-      case ":${PATH:-}:" in *":/home/vscode/.local/bin:"*) ;; *) PATH="/home/vscode/.local/bin${PATH:+:$PATH}" ;; esac
-      export PATH
-      dir="${USER_SERVICES_DIR:-/home/vscode/.local/state/user-services}"
-      mkdir -p "$dir"
-      exec /command/s6-svscan -- "$dir"
-    ' >/dev/null 2>&1 &
+    test_run="$tmp/run-as-user"
+    sed -e 's#/command/s6-setuidgid vscode ##' \
+        -e "s#/home/vscode/.local/state/user-services#$scandir#" \
+        "$run_script" > "$test_run"
+    chmod 0755 "$test_run"
+    ! cmp -s "$run_script" "$test_run" || fail "sed substitution did not alter test copy of run script"
+
+    "$test_run" >/dev/null 2>&1 &
     svscan_pid=$!
     for _ in $(seq 30); do
         [ -p "$scandir/.s6-svscan/control" ] && break
         sleep 0.1
     done
-    [ -p "$scandir/.s6-svscan/control" ] || fail "s6-svscan did not initialize control fifo"
+    [ -p "$scandir/.s6-svscan/control" ] || fail "shipped run script did not initialize s6-svscan control fifo"
 
     mkdir -p "$tmp/staging/probe"
     cat > "$tmp/staging/probe/run" <<SH
@@ -145,7 +161,9 @@ SH
     /command/s6-svc -d "$scandir/probe"
     mv "$scandir/probe" "$scandir/.removing-probe"
     /command/s6-svscanctl -an "$scandir"
-    echo "ok: s6-svscan supervises a user service with expected PATH"
+    echo "ok: shipped run script supervises a user service with expected PATH"
+else
+    echo "skipped: /command/s6-svscan not installed; live supervision check did not run"
 fi
 
 echo PASS

@@ -13,7 +13,7 @@ exec /command/s6-setuidgid vscode /command/with-contenv /bin/sh -c '
   case ":${PATH:-}:" in *":/home/vscode/.npm-global/bin:"*) ;; *) PATH="/home/vscode/.npm-global/bin${PATH:+:$PATH}" ;; esac
   case ":${PATH:-}:" in *":/home/vscode/.local/bin:"*) ;; *) PATH="/home/vscode/.local/bin${PATH:+:$PATH}" ;; esac
   export PATH
-  dir="${USER_SERVICES_DIR:-/home/vscode/.local/state/user-services}"
+  dir="/home/vscode/.local/state/user-services"
   mkdir -p "$dir"
   exec /command/s6-svscan -- "$dir"
 ' 2>&1

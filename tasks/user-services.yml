@@ -19,7 +19,6 @@
     owner: root
     group: root
     mode: '0755'
-  register: user_services_run
 
 # Supervises a legacy longrun now, when its boot's legacy-services oneshot has already run.
 - name: Install s6-legacy-service
@@ -31,12 +30,13 @@
     mode: '0755'
 
 # At startup this leaves the service to legacy-services; on a later ansible-sync it adds the
-# service, or restarts it when its run file changed.
+# service when not yet supervised, and never restarts a live supervisor (restarting s6-svscan
+# while child services hold log pipes open can hang shutdown; a changed run file takes effect
+# on the next container start).
 - name: Supervise user-services
   ansible.builtin.command:
     argv:
       - /usr/local/bin/s6-legacy-service
       - user-services
-      - "{{ 'restart' if user_services_run.changed else '' }}"
   register: user_services_supervise
   changed_when: user_services_supervise.stdout | length > 0
