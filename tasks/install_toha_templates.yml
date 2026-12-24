@@ -9,7 +9,7 @@
     _toha_source: "file://{{ toha_template_history_dir }}"
     _toha_checkout: "{{ toha_data_dir }}/installed/{{ _toha_revision.stdout }}"
     _toha_approvals: >-
-      {{ (_toha_registry.content | b64decode | from_yaml).templates.values()
+      {{ (_toha_registry.content | b64decode | from_yaml).templates.values() | list
          | items2dict(key_name='name', value_name='approval') }}
   block:
     - name: Read the playbook Git revision

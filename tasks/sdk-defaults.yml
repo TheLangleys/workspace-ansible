@@ -1,7 +1,7 @@
 ---
 - name: Look for the cargo home
   ansible.builtin.stat:
-    path: "{{ lookup('ansible.builtin.file', '/run/s6/container_environment/CARGO_HOME', errors='ignore') | default('/usr/local/cargo', true) }}"
+    path: "{{ lookup('ansible.builtin.file', container_environment_dir ~ '/CARGO_HOME', errors='ignore') | default('/usr/local/cargo', true) }}"
   register: cargo_home
 
 - name: Cap parallel cargo build jobs

@@ -7,11 +7,19 @@
   # options and fork/vars.yml, both loaded with include_vars, take precedence: a fork's github_apps replaces it.
   vars_files:
     - vars/github_apps.yml
+  # Every task finds its commands in directories that only root can write, also under an Ansible Feature older than
+  # 1.1.0, which gives the playbook the container's PATH. The Feature protects ansible-playbook itself from 1.1.0.
+  environment:
+    PATH: /command:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
   vars:
-    # The container's PATH, with the user's tools (brew, node). Root runs this playbook without the container's
-    # environment, because it names directories that the user can write, so never give this to a task that runs as
-    # root. s6-overlay keeps each variable in a file here, unless the container sets S6_KEEP_ENV=1; no workspace does.
-    container_path: "{{ lookup('ansible.builtin.file', '/run/s6/container_environment/PATH') }}"
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+    # Root runs this playbook without the container's environment, because that names directories and files that
+    # vscode can write. s6-overlay keeps each container variable in a file here, unless the container sets
+    # S6_KEEP_ENV=1; no workspace does.
+    container_environment_dir: /run/s6/container_environment
+    # The container's PATH, with the user's tools (brew, node). Never give it to a task that runs as root.
+    container_path: "{{ lookup('ansible.builtin.file', container_environment_dir ~ '/PATH') }}"
 
     # The GitHub Apps of this workspace's organisation: its entry in github_apps, and no other.
     # tasks/github_apps.yml checks it before anything uses it.
@@ -68,6 +76,12 @@
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/fork/vars.yml"
       when: fork_overlay.results[0].stat.exists
+
+    # The workspace options look xolotl_key up in the environment, which does not have it when root runs the playbook
+    - name: Read the Xolotl key name from the container
+      when: (xolotl_key | default('', true) | string | trim) | length == 0
+      ansible.builtin.set_fact:
+        xolotl_key: "{{ lookup('ansible.builtin.file', container_environment_dir ~ '/MENAGERIE_XOLOTL_KEY', errors='ignore') | default('', true) }}"
 
     # After the fork's variables, which may set its organisation's entry; before anything uses github_app
     - name: Check this organisation's GitHub Apps
@@ -316,15 +330,20 @@
               set -eu
               cfg="{{ caddy_config_file | default('/etc/caddy/Caddyfile') }}"
               sock="{{ caddy_admin_socket | default('/run/caddy/admin.sock') }}"
+              # As the service runs it: fragments can use any container variable, and vscode writes some of them.
+              as_caddy() {
+                /command/s6-setuidgid caddy /command/with-contenv /usr/bin/env -u BASH_ENV PATH="$PATH" \
+                  HOME=/var/lib/caddy XDG_DATA_HOME=/var/lib/caddy/.local/share XDG_CONFIG_HOME=/var/lib/caddy/.config "$@"
+              }
               if [ -S "$sock" ] && grep -q 'system\.d/' "$cfg" 2>/dev/null; then
-                caddy validate --config "$cfg" --adapter caddyfile
+                as_caddy caddy validate --config "$cfg" --adapter caddyfile
                 if [ -x /usr/local/bin/caddy-wait-for-dns ] && [ "$cfg" = "/etc/caddy/Caddyfile" ]; then
-                  /usr/local/bin/caddy-wait-for-dns
+                  as_caddy /usr/local/bin/caddy-wait-for-dns
                 fi
                 if [ "{{ 'true' if (dagu_proxy_cert.changed | default(false)) else 'false' }}" = "true" ]; then
-                  caddy reload --force --config "$cfg" --adapter caddyfile --address "unix/$sock"
+                  as_caddy caddy reload --force --config "$cfg" --adapter caddyfile --address "unix/$sock"
                 else
-                  caddy reload --config "$cfg" --adapter caddyfile --address "unix/$sock"
+                  as_caddy caddy reload --config "$cfg" --adapter caddyfile --address "unix/$sock"
                 fi
               fi
           when: >-
@@ -499,7 +518,7 @@
             BAO_ADDR: "{{ lookup('env', 'BAO_ADDR') }}"
             # sudo resets PATH to secure_path; the run_ scripts need the container's (brew, node)
             PATH: "{{ container_path }}"
-            NPM_CONFIG_PREFIX: "{{ lookup('ansible.builtin.file', '/run/s6/container_environment/NPM_CONFIG_PREFIX', errors='ignore') | default('', true) }}"
+            NPM_CONFIG_PREFIX: "{{ lookup('ansible.builtin.file', container_environment_dir ~ '/NPM_CONFIG_PREFIX', errors='ignore') | default('', true) }}"
             # run_after_gh-extensions.sh installs and upgrades extensions as the bot
             GH_LOGIN: "{{ automation_git_env.GH_LOGIN }}"
             # Not in a repository, so the shim can't take the owner from a remote

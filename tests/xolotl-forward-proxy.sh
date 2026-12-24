@@ -19,7 +19,8 @@ root_block = next(t for t in tasks if t["name"] == "Apply system-wide configurat
 inner = root_block["block"]
 inames = [t["name"] for t in inner]
 keep = [t for t in tasks if t["name"] in (
-    "Load variables from workspace options", "Look for the fork overlay", "Load the fork's variables")]
+    "Load variables from workspace options", "Look for the fork overlay", "Load the fork's variables",
+    "Read the Xolotl key name from the container")]
 block = inner[: inames.index("Render and deploy templates to /etc") + 1]
 for t in block:
     for module in t.values():
@@ -29,6 +30,7 @@ for t in block:
     if "ansible.builtin.file" in t:
         t["ansible.builtin.file"]["path"] = t["ansible.builtin.file"]["path"].replace('"/etc/', '"' + tmp + '/out/etc/')
 out = [{"name": "render", "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {"container_environment_dir": tmp + "/container-environment"},
         "tasks": keep + [{"name": "root", "vars": root_block["vars"], "block": block}]}]
 body = yaml.safe_dump(out).replace("/etc/workspace/config.yml", tmp + "/etc/config.yml")
 body = body.replace("/etc/{{", tmp + "/out/etc/{{").replace('"/etc/{{', '"' + tmp + '/out/etc/{{')
@@ -74,6 +76,15 @@ if [ -n "$t3_bin" ] && [ -x "$t3_bin" ] && env -u SUDO_USER HOME=/home/vscode "$
   env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy check "$tmp/out/etc/t3code/policy.json" >/dev/null \
     || fail "t3 policy check rejected disabled policy"
 fi
+
+# The workspace options look the key name up in the environment, which root does not get: the container's file has it
+printf 'workspace: ws\norg: wyrd-company\nxolotl_url: https://xolotl.internal\nxolotl_key: "{{ lookup(%s) }}"\n' "'env', 'NOT_IN_THE_ENVIRONMENT'" > "$tmp/etc/config.yml"
+mkdir -p "$tmp/container-environment"
+printf 'devcontainer/ws' > "$tmp/container-environment/MENAGERIE_XOLOTL_KEY"
+run_play
+rm -r "$tmp/container-environment"
+jq -e '.limits.providers.instances.antigravity.locked == true' "$tmp/out/etc/t3code/policy.json" >/dev/null \
+  || fail "key name from the container's file: $(cat "$tmp/out/etc/t3code/policy.json")"
 
 # 1c. Explicit upstream override, custom org, and IPv6/IPv4/single-label/already-proxy derivation
 printf 'workspace: ws\norg: acme\nt3code_policy_organization: Acme Corp\nxolotl_url: https://[fd00::1]:8443\nxolotl_key: k\nxolotl_forward_proxy_port: 9443\n' > "$tmp/etc/config.yml"

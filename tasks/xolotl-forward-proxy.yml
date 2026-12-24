@@ -67,7 +67,7 @@
 
 # Validate /etc/t3code/policy.json with the installed T3 Code CLI before restarting t3code-server,
 # because T3 Code refuses to start on an invalid policy. Only a successful `t3 policy check` permits
-# the restart below.
+# the restart below. As vscode, who can write the selected T3 Code runtime.
 - name: Validate T3 Code managed policy when t3 CLI supports policy check
   ansible.builtin.shell:
     cmd: |
@@ -88,6 +88,7 @@
         env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy check "$policy" >/dev/null
         echo validated
       fi
+  become_user: vscode
   register: t3code_policy_validation
   changed_when: false
   when: >-
