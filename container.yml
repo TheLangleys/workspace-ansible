@@ -7,8 +7,8 @@
   # options and fork/vars.yml, both loaded with include_vars, take precedence: a fork's github_apps replaces it.
   vars_files:
     - vars/github_apps.yml
-  # Every task finds its commands in directories that only root can write, also under an Ansible Feature older than
-  # 1.1.0, which gives the playbook the container's PATH. The Feature protects ansible-playbook itself from 1.1.0.
+  # The commands that a task runs come from directories that only root can write. The mkdir and rm that Ansible runs
+  # around each task use the PATH that ansible-playbook got, which the Ansible Feature protects from 1.1.0.
   environment:
     PATH: /command:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
   vars:
@@ -76,10 +76,14 @@
       ansible.builtin.include_vars:
         file: "{{ playbook_dir }}/fork/vars.yml"
       when: fork_overlay.results[0].stat.exists
+      register: fork_variables
 
-    # The workspace options look xolotl_key up in the environment, which does not have it when root runs the playbook
+    # The workspace options look xolotl_key up in the environment, which does not have it when root runs the playbook.
+    # A fork that sets it, also to nothing, decides.
     - name: Read the Xolotl key name from the container
-      when: (xolotl_key | default('', true) | string | trim) | length == 0
+      when: >-
+        (xolotl_key | default('', true) | string | trim) | length == 0
+        and 'xolotl_key' not in (fork_variables.ansible_facts | default({}))
       ansible.builtin.set_fact:
         xolotl_key: "{{ lookup('ansible.builtin.file', container_environment_dir ~ '/MENAGERIE_XOLOTL_KEY', errors='ignore') | default('', true) }}"
 

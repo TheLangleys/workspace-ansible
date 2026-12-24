@@ -82,9 +82,16 @@ printf 'workspace: ws\norg: wyrd-company\nxolotl_url: https://xolotl.internal\nx
 mkdir -p "$tmp/container-environment"
 printf 'devcontainer/ws' > "$tmp/container-environment/MENAGERIE_XOLOTL_KEY"
 run_play
-rm -r "$tmp/container-environment"
 jq -e '.limits.providers.instances.antigravity.locked == true' "$tmp/out/etc/t3code/policy.json" >/dev/null \
   || fail "key name from the container's file: $(cat "$tmp/out/etc/t3code/policy.json")"
+
+# A fork that sets the key name to nothing keeps the proxy disabled
+mkdir -p "$tmp/play/fork"
+printf 'xolotl_key: ""\n' > "$tmp/play/fork/vars.yml"
+run_play
+rm -r "$tmp/play/fork" "$tmp/container-environment"
+jq -e '.limits | not' "$tmp/out/etc/t3code/policy.json" >/dev/null \
+  || fail "empty key name of the fork: $(cat "$tmp/out/etc/t3code/policy.json")"
 
 # 1c. Explicit upstream override, custom org, and IPv6/IPv4/single-label/already-proxy derivation
 printf 'workspace: ws\norg: acme\nt3code_policy_organization: Acme Corp\nxolotl_url: https://[fd00::1]:8443\nxolotl_key: k\nxolotl_forward_proxy_port: 9443\n' > "$tmp/etc/config.yml"
