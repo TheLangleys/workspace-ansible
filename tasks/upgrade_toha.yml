@@ -1,0 +1,26 @@
+---
+# Dotfiles install the formula. Existing workspaces may retain an older
+# version when their Brewfile has not changed.
+- name: Read the installed Toha version
+  ansible.builtin.command: toha --version
+  register: _toha_version
+  changed_when: false
+  check_mode: false
+
+- name: Upgrade Toha for versioned templates
+  when: _toha_version.stdout.split()[-1] is version('0.6.0', '<', version_type='semver')
+  block:
+    # Another tap can fail even when Homebrew has refreshed the Toha formula.
+    - name: Refresh Homebrew formulae
+      ansible.builtin.command: brew update --quiet
+      failed_when: false
+
+    - name: Upgrade the Toha formula
+      ansible.builtin.command: brew upgrade wyrd-company/tools/toha
+
+    - name: Verify the upgraded Toha version
+      ansible.builtin.command: toha --version
+      register: _toha_upgraded
+      changed_when: false
+      failed_when: _toha_upgraded.rc != 0 or _toha_upgraded.stdout.split()[-1] is version('0.6.0', '<', version_type='semver')
+      when: not ansible_check_mode

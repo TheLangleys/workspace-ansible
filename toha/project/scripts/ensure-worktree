@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Toha 0.6 renders updates and baselines in a temporary .tmpXXXXXX checkout.
+tmp=$(realpath -m -- "${TMPDIR:-/tmp}")
+if [[ "$PWD/" == "$tmp"/.tmp??????/* ]] && ! git rev-parse --show-toplevel >/dev/null 2>&1; then
+    exit 0
+fi
+
 # Usage: ensure-worktree <bare> <project> <path>
 #
 # Make sure <path> is a worktree of the branch $WORKSPACE/<project> checked out

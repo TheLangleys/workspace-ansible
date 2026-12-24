@@ -1,60 +1,132 @@
 ---
-# The templates in toha/ go in toha's system layer, so `toha apply project` and `toha apply repo` work for every
-# user in the container. A template found by scanning that path starts untrusted, and both have hooks, so each gets
-# a system registry entry approving what was just installed. toha lapses an approval when the hooks change.
-# Run as root, after the dotfiles: toha comes from brew.
-#
-# Expected variables:
-#   toha_templates: list of folder names under toha/
+# Install the templates by their playbook commit. Toha records the Git commit
+# separately from the declared template version and needs it to render old bases.
+- name: Install the Git-backed system Toha templates
+  vars:
+    toha_data_dir: /usr/local/share/toha
+    toha_template_history_dir: /workspace/.toha-template-history
+    _toha_source: "file://{{ toha_template_history_dir }}"
+    _toha_checkout: "{{ toha_data_dir }}/installed/{{ _toha_revision.stdout }}"
+  block:
+    - name: Read the playbook Git revision
+      ansible.builtin.command:
+        argv:
+          - git
+          - -c
+          - "safe.directory={{ playbook_dir }}"
+          - -C
+          - "{{ playbook_dir }}"
+          - rev-parse
+          - HEAD
+      register: _toha_revision
+      changed_when: false
 
-- name: Install toha templates
-  ansible.builtin.copy:
-    src: "{{ playbook_dir }}/toha/{{ item }}/"
-    dest: "/usr/local/share/toha/{{ item }}/"
-    owner: root
-    group: root
-    mode: preserve
-    directory_mode: '0755'
-  loop: "{{ toha_templates }}"
+    - name: Create the system Toha directory
+      ansible.builtin.file:
+        path: "{{ toha_data_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
 
-- name: Create a scratch toha user layer
-  ansible.builtin.tempfile:
-    state: directory
-    prefix: toha-approval-
-  register: _toha_scratch
-  changed_when: false
+    # ansible-sync fetches a shallow checkout. Keep a ref for every installed
+    # commit so a later sync or Git maintenance cannot discard its render base.
+    - name: Retain Toha revisions on the workspace mount
+      become: true
+      become_user: vscode
+      block:
+        - name: Initialize the Toha revision repository
+          ansible.builtin.command:
+            argv:
+              - git
+              - init
+              - --bare
+              - "{{ toha_template_history_dir }}"
+            creates: "{{ toha_template_history_dir }}/HEAD"
 
-# Only `templates add --trust` computes an approval, and it writes the user registry; read it from a scratch one
-- name: Compute approvals for the toha templates
-  ansible.builtin.command:
-    argv:
-      - toha
-      - templates
-      - add
-      - --trust
-      - "/usr/local/share/toha/{{ item }}"
-  environment:
-    XDG_DATA_HOME: "{{ _toha_scratch.path }}"
-    XDG_CONFIG_HOME: "{{ _toha_scratch.path }}"
-    XDG_CACHE_HOME: "{{ _toha_scratch.path }}"
-  loop: "{{ toha_templates }}"
-  changed_when: false
+        - name: Retain the playbook revision for future template updates
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ toha_template_history_dir }}"
+              - fetch
+              - --no-tags
+              - --depth=1
+              - --update-shallow
+              - "{{ playbook_dir }}"
+              - "{{ _toha_revision.stdout }}:refs/heads/{{ _toha_revision.stdout }}"
+          register: _toha_fetch
+          changed_when: _toha_fetch.stderr is search('\[new (branch|ref)\]')
 
-- name: Read the approvals
-  ansible.builtin.slurp:
-    src: "{{ _toha_scratch.path }}/toha/templates.yml"
-  register: _toha_approvals
+    - name: Create a scratch Toha user layer
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: toha-approval-
+      register: _toha_scratch
+      changed_when: false
 
-- name: Write the system toha registry
-  ansible.builtin.copy:
-    content: "{{ _toha_approvals.content | b64decode | from_yaml | to_nice_yaml(indent=2) }}"
-    dest: /usr/local/share/toha/templates.yml
-    owner: root
-    group: root
-    mode: '0644'
+    # Install and approve from the playbook checkout. The workspace repository
+    # supplies historical merge bases to the workspace user.
+    - name: Install and approve templates in the scratch layer
+      ansible.builtin.command:
+        argv:
+          - toha
+          - templates
+          - add
+          - --trust
+          - "file://{{ playbook_dir }}@{{ _toha_revision.stdout }}#toha/{{ item }}"
+      environment:
+        XDG_DATA_HOME: "{{ _toha_scratch.path }}"
+        XDG_CONFIG_HOME: "{{ _toha_scratch.path }}"
+        XDG_CACHE_HOME: "{{ _toha_scratch.path }}"
+      loop: "{{ toha_templates }}"
+      changed_when: false
 
-- name: Remove the scratch toha user layer
-  ansible.builtin.file:
-    path: "{{ _toha_scratch.path }}"
-    state: absent
-  changed_when: false
+    - name: Read the scratch Toha registry
+      ansible.builtin.slurp:
+        src: "{{ _toha_scratch.path }}/toha/templates.yml"
+      register: _toha_approvals
+
+    - name: Install the exact template files for the recorded revision
+      ansible.builtin.copy:
+        src: "{{ item.value.path }}/"
+        dest: "{{ _toha_checkout }}/{{ item.value.name }}/"
+        owner: root
+        group: root
+        mode: preserve
+        directory_mode: '0755'
+      loop: "{{ (_toha_approvals.content | b64decode | from_yaml).templates | dict2items }}"
+      loop_control:
+        label: "{{ item.value.name }}"
+
+    - name: Publish the system Toha registry
+      ansible.builtin.copy:
+        content: |
+          templates:
+          {% for entry in (_toha_approvals.content | b64decode | from_yaml).templates.values() %}
+            {{ (_toha_source ~ '#toha/' ~ entry.name) | to_json }}:
+              name: {{ entry.name }}
+              source: {{ _toha_source | to_json }}
+              commit: {{ entry.commit | to_json }}
+              approval: {{ entry.approval }}
+              path: {{ (_toha_checkout ~ '/' ~ entry.name) | to_json }}
+          {% endfor %}
+        dest: "{{ toha_data_dir }}/templates.yml"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Remove the superseded unversioned template folders
+      ansible.builtin.file:
+        path: "{{ toha_data_dir }}/{{ item }}"
+        state: absent
+      loop: "{{ toha_templates }}"
+
+  always:
+    - name: Remove the scratch Toha user layer
+      ansible.builtin.file:
+        path: "{{ _toha_scratch.path }}"
+        state: absent
+      when: _toha_scratch.path is defined
+      changed_when: false

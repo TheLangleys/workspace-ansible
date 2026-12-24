@@ -497,6 +497,11 @@
             # Not in a repository, so the shim can't take the owner from a remote
             GH_OWNER: "{{org}}"
 
+        - name: Ensure Toha supports template versions
+          ansible.builtin.import_tasks: tasks/upgrade_toha.yml
+          environment:
+            PATH: "{{ lookup('env', 'PATH') }}"
+
         # Repos run after the dotfiles: the gh shim and its app-token config come from them
         - name: Clone and check out repositories as the automation App
           # PATH as in "Apply dotfiles": init_local_workflows.yml runs toha from brew
@@ -663,7 +668,7 @@
           register: dagu_triage_reconcile_result
           changed_when: "(dagu_triage_reconcile_result.stdout | default('{}') | from_json).changed | default(false)"
 
-    # After the dotfiles: the install runs toha from brew
+    # After the dotfiles and the Toha version check.
     - name: Install toha templates as root
       become: true
       environment:

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Toha 0.6 renders updates and baselines in a temporary .tmpXXXXXX checkout.
+tmp=$(realpath -m -- "${TMPDIR:-/tmp}")
+if [[ "$PWD/" == "$tmp"/.tmp??????/* ]] && ! git rev-parse --show-toplevel >/dev/null 2>&1; then
+    exit 0
+fi
+
 # Run after ensure-worktree, including when the memory worktree already exists.
 path=${1:?Usage: ensure-memory-gitignore <memory-worktree>}
 if [[ ! -e "$path/.git" ]]; then

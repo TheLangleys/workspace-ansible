@@ -1,4 +1,5 @@
 name: repo
+version: 1.0.0
 description: Setup a repo clone in the product folder
 
 requires:
@@ -64,4 +65,4 @@ messages:
     - Add this repo to the ../AGENTS.md tree.
     - Create a ../references/{{repo}} folder
 
-    Be sure to commit your changes when you are done.
+    After a fresh apply, from the project folder run `git add -f -- {{repo}}/.gitignore {{repo}}/AGENTS.md {{repo}}/worktrees/.gitignore {{repo}}/worktrees/AGENTS.md` and stage the updated `.toha.json` so Toha can update these files later. Review and commit them in the project repository.
