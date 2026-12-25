@@ -13,7 +13,7 @@
     },
     "awaySummaryEnabled": false,
     "env": {
-        "ANTHROPIC_BASE_URL": "{{ xolotl_url }}",
+        "ANTHROPIC_BASE_URL": "{{ xolotl_url }}/claude",
         "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "GH_LOGIN": {{ github_app.harnesses.claude | default('no GitHub App for harness claude in organisation ' ~ org) | to_json }}

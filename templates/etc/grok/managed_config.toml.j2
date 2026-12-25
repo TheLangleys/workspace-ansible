@@ -3,8 +3,9 @@
 # requirements.toml (not used here) pins values. The UI, permission and update settings are in the user
 # file, kept by a chezmoi modify template (workspace-dotfiles); the model is the user's.
 
-# Models come from Xolotl; the key is fetched through the Wyrwood vault socket on demand, by the same
-# helper family as Codex and Claude Code. Responses API, as Codex uses.
+# Models come from Xolotl, on Grok's own path: no other provider's model is offered or reachable. The key
+# is fetched through the Wyrwood vault socket on demand, by the same helper family as Codex and Claude
+# Code. Responses API, as Codex uses.
 [auth]
 auth_provider_command = "/usr/local/bin/xolotl-api-key"
 auth_provider_label = "Xolotl"
@@ -15,7 +16,7 @@ command = "/usr/local/bin/xolotl-api-key"
 token_ttl_secs = 3600
 
 [endpoints]
-models_base_url = "{{ xolotl_url }}/v1"
+models_base_url = "{{ xolotl_url }}/grok/v1"
 
 # git-operator is a SessionStart hook: it tells the agent which git operator this T3 thread commits as.
 # Declared here, as for Codex, rather than as a plugin: a system layer cannot install or trust a plugin for
