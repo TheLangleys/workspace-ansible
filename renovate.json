@@ -2,5 +2,11 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>wyrd-company/.github:renovate-config"
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": ["galaxy-collection"],
+      "minimumReleaseAgeBehaviour": "timestamp-required"
+    }
   ]
 }
