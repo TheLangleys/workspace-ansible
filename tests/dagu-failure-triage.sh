@@ -83,9 +83,9 @@ grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "loopback dag
 [ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "" ] || fail "default dagu_auth_vault_path must be empty"
 [ "$(jq -r '.dagu_public_url' "$rendered")" = "https://workflows.demo.alpha.internal" ] || fail "dagu_public_url mismatch"
 [ "$(jq -r '.workspace' "$rendered")" = "demo" ] || fail "workspace mismatch"
-[ "$(jq -r '.t3_provider' "$rendered")" = "codex" ] || fail "provider mismatch"
-[ "$(jq -r '.t3_model' "$rendered")" = "gpt-6.1-terra" ] || fail "model mismatch"
-[ "$(jq -r '.t3_options[0]' "$rendered")" = "reasoningEffort=high" ] || fail "reasoning option mismatch"
+[ "$(jq -r '.t3_provider' "$rendered")" = "antigravity" ] || fail "provider mismatch"
+[ "$(jq -r '.t3_model' "$rendered")" = "gemini-4-neon" ] || fail "model mismatch"
+[ "$(jq -r '.t3_options[0]' "$rendered")" = "thought_level=high" ] || fail "thought_level option mismatch"
 [ "$(jq -r '.t3_project' "$rendered")" = "/workflows/local" ] || fail "default project mismatch"
 pass "loopback 127.0.0.1 template default rendering (auth.mode: none + triage enabled)"
 
